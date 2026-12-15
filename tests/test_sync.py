@@ -329,10 +329,123 @@ def test_end_to_end():
     return sync.OUTPUT_GEOJSON
 
 
+def serial(iso):
+    """A date as Google Sheets returns it with UNFORMATTED_VALUE (days since 1899-12-30)."""
+    import datetime
+    return (datetime.date.fromisoformat(iso) - datetime.date(1899, 12, 30)).days
+
+
+OTZAR_HEADER = ["9/9", "אזור/מחוז", "פעימה כרונולוגית", "תאריך צילום", "ימים בין יעפים", "הגשת אורתו",
+                "פרסום פרוייקט אלכסוני", "SHP + PDF + EXCEL", "שליחת חוברות", "ימים להגשה מטיסה", "הערות", "הגשת חשבונית"]
+
+
+def otzar_row(area, rnd, photo, shp, notes="", invoice=""):
+    return ["", area, rnd, serial(photo) if photo else "", "", "", "", serial(shp) if shp and shp[:1].isdigit() and len(shp) == 10 else shp,
+            "", "", notes, invoice]
+
+
+def test_otzar():
+    known = {"דרום מערב", "דרום מזרח", "באר שבע", "מטה יהודה", "שפלה דרום", "כרמל", "חדרה", "מרכז", "מרכז מורחב"}
+    names = sync.otzar_area_names
+    assert names("דרום מערב (השלמה)", known) == ["דרום מערב"]
+    assert names("ב\"ש ערים", known) == ["באר שבע"]
+    assert names("מטה יהודה + שפלה דרום", known) == ["מטה יהודה", "שפלה דרום"]
+    assert names("מטה יהודה שלישוני + שפלה דרום", known) == ["מטה יהודה", "שפלה דרום"]
+    assert names("כרמל + חדרה ערים", known) == ["כרמל", "חדרה"]
+    assert names("דרום", known) == ["דרום מערב", "דרום מזרח"]
+    assert names("דרום (רק החלק המערכי שצולם באפריל)", known) == ["דרום מערב"]
+    assert names("  מרכז   מורחב ", known) == ["מרכז מורחב"]
+    assert names("וואדי", known) == [] and names("ואדי", known) == []
+    assert names("לוד", known) is None and names("מרכז + לוד", known) is None
+
+    assert sync.sheet_date(46017) == "2025-12-26"
+    assert sync.sheet_date("7/6/26") == "2026-06-07" and sync.sheet_date("24/04/2026") == "2026-04-24"
+    assert sync.sheet_date("/") is None and sync.sheet_date("-") is None and sync.sheet_date("09/28/23") is None
+    assert sync.sheet_date(9) is None and sync.sheet_date("") is None
+
+    rows = [OTZAR_HEADER,
+            otzar_row("דרום", "1", "2024-12-06", "2024-12-20"),                    # before 2025: ignored
+            otzar_row("דרום", "1", "2025-02-14", "2025-03-02"),                    # both south areas
+            otzar_row("דרום מערב", "2", "2026-04-24", "2026-04-30", "חלקי - שטח פענוח 295 קמ\"ר"),
+            otzar_row("דרום מערב (השלמה)", "3", "2026-05-28", "14/6/26", "", "חשבונית יוני"),
+            otzar_row("דרום מזרח", "2", "2026-05-28", "/"),                        # SHP not delivered
+            otzar_row("דרום מזרח", "8", "2026-11-27", ""),                         # SHP empty: waiting
+            otzar_row("גליל עליון", "5", "2025-08-06", "2025-08-19", "", "שטח חלקי לבדוק"),  # not in known: unknown name
+            otzar_row("וואדי", "4", "2026-07-22", "2026-07-29"),                    # no polygon
+            otzar_row("מטה יהודה + שפלה דרום", "1", "2026-05-08", "2026-06-03"),
+            otzar_row("שפלה דרום", "//", "2026-08-21", "7/10/26", "לא צולם במלואו"),
+            otzar_row("מרכז", "", "", "")]                                          # planned, no date yet
+    rows += [otzar_row("מרכז", str(n), "2025-%02d-10" % n, "2025-%02d-20" % n) for n in range(1, 13)]
+    rows += [otzar_row("מרכז", "1", "2026-01-10", "2026-01-20"), ["", "מרכז", 2, serial("2026-02-10"), "", "", "", "18/2/26"]]
+    rows += [["", "כרמל"]]                                                          # short row
+
+    rounds, report = sync.parse_otzar_rows(rows, known)
+    sw = rounds["דרום מערב"]
+    assert [r["date"] for r in sw] == ["2026-05-28", "2026-04-24", "2025-02-14"], sw
+    assert [r["partial"] for r in sw] == [True, True, False], "השלמה and חלקי mark a partial round"
+    assert sw[0]["delivered"] == "2026-06-14" and sw[0]["round"] == "3"
+    assert [r["date"] for r in rounds["דרום מזרח"]] == ["2025-02-14"], "SHP '/' or empty: not shown"
+    assert rounds["מטה יהודה"][0]["date"] == "2026-05-08" and rounds["שפלה דרום"][-1]["date"] == "2026-05-08"
+    assert rounds["שפלה דרום"][0]["partial"] and rounds["שפלה דרום"][0]["round"] == ""
+    center = rounds["מרכז"]
+    assert len(center) == sync.OTZAR_MAX_ROUNDS and center[0]["date"] == "2026-02-10" and center[-1]["date"] == "2025-03-10", center
+    assert center[0]["round"] == "2" and center[0]["delivered"] == "2026-02-18"
+    results = {(r[1], r[2]): r[4] for r in report}
+    assert results[("דרום מזרח", "2026-05-28")].startswith("waiting: SHP")
+    assert results[("גליל עליון", "2025-08-06")].startswith("unknown area name")
+    assert results[("וואדי", "2026-07-22")] == "no polygon for this area"
+    assert results[("מרכז", "")] == "waiting: no photo date"
+    assert results[("מרכז", "2025-01-10")].startswith("older than")
+    assert not any(r[2] and r[2] < "2025" for r in report), "rows before 2025 are not reported"
+
+    # Features from the real area file: every area is there, rounds go with the right one
+    features, _ = sync.otzar_features(rows)
+    by_area = {f["properties"]["area_name"]: f["properties"] for f in features}
+    assert len(features) == 16 and len({f["properties"]["id"] for f in features}) == 16
+    sw = by_area["דרום מערב"]
+    assert sw["name"] == "אוצר - דרום מערב" and sw["status"] == "אוצר" and sw["kind"] == "otzar" and sw["code"] == "6"
+    assert sw["rounds"][0]["note"] == sync.OTZAR_PARTIAL_NOTE and sw["rounds"][2]["note"] is None
+    assert sw["flights"] == ["2025-02-14", "2026-04-24", "2026-05-28"]
+    assert by_area["ירושלים"]["rounds"] == [] and by_area["ירושלים"]["flights"] == []
+    assert 600 < by_area["דרום מערב"]["area_km2"] < 640 and 190 < by_area["מרכז"]["area_km2"] < 200
+    print("otzar OK")
+
+
+def test_otzar_in_sync():
+    """main() adds the Otzar areas when the sheet can be read, and leaves them out without a key."""
+    path = test_end_to_end()
+    projects = json.load(open(path, encoding="utf-8"))["features"]
+    assert not any(f["properties"].get("kind") == "otzar" for f in projects), "no key: no Otzar areas"
+
+    sync.fetch_otzar_rows = lambda: [OTZAR_HEADER, otzar_row("ירושלים", "7", "2026-11-21", "2026-11-30")]
+    sync.main()
+    out = json.load(open(path, encoding="utf-8"))["features"]
+    otzar = [f for f in out if f["properties"].get("kind") == "otzar"]
+    assert len(out) == len(projects) + 16 and len(otzar) == 16
+    jer = next(f["properties"] for f in otzar if f["properties"]["area_name"] == "ירושלים")
+    assert jer["rounds"] == [{"date": "2026-11-21", "round": "7", "delivered": "2026-11-30", "note": None}]
+    assert os.path.exists(sync.OTZAR_REPORT_FILE)
+
+    def broken():
+        raise RuntimeError("Otzar sheet: no access (403)")
+    sync.fetch_otzar_rows = broken
+    try:
+        sync.main()
+        raise AssertionError("a sheet that is set up but cannot be read must stop the sync")
+    except RuntimeError as e:
+        assert "403" in str(e)
+    assert len(json.load(open(path, encoding="utf-8"))["features"]) == len(out), "the last output is kept"
+    print("otzar in sync OK")
+    return path
+
+
 if __name__ == "__main__":
     test_parsers()
     test_rules()
-    path = test_end_to_end()
+    test_otzar()
+    sync.OTZAR_REPORT_FILE = os.path.join(tempfile.mkdtemp(), "otzar_report.csv")
+    sync.fetch_otzar_rows = lambda: None
+    path = test_otzar_in_sync()
     if len(sys.argv) > 1:  # optional: copy the test output somewhere, e.g. site/data/projects.geojson
         os.makedirs(os.path.dirname(os.path.abspath(sys.argv[1])), exist_ok=True)
         with open(path, encoding="utf-8") as src, open(sys.argv[1], "w", encoding="utf-8") as dst:

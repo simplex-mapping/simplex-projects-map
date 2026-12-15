@@ -4,8 +4,10 @@ Simplex projects map - sync
 Reads the monday "Projects Main Board", applies the display rules, extracts the
 boundary polygons from each project's AOI files and writes
 site/data/projects.geojson for the web map (site/index.html).
+It also adds the fixed "אוצר" (Otzar) areas with their latest flight rounds, read from
+the Otzar Google Sheet (see the OTZAR section below).
 
-Read-only against monday: this script never changes anything on the board.
+Read-only against monday and the sheet: this script never changes anything there.
 """
 import csv
 import datetime
@@ -15,6 +17,7 @@ import os
 import re
 import sys
 import time
+import urllib.parse
 import warnings
 import zipfile
 import xml.etree.ElementTree as ET
@@ -94,6 +97,48 @@ MAX_AOI_FILE_MB = 50
 OUTPUT_GEOJSON = os.path.join(BASE_DIR, "site", "data", "projects.geojson")
 CACHE_FILE = os.path.join(BASE_DIR, "cache", "aoi_cache.json")
 REPORT_FILE = os.path.join(BASE_DIR, "reports", "sync_report.csv")
+OTZAR_REPORT_FILE = os.path.join(BASE_DIR, "reports", "otzar_report.csv")
+
+# -----------------------------------------------------------------------------
+# OTZAR ("אוצר"): fixed areas + the flight rounds tracked in a Google Sheet
+# -----------------------------------------------------------------------------
+# The areas: built from the zilum layer by tools/build_otzar_areas.py.
+OTZAR_AREAS_FILE = os.path.join(BASE_DIR, "otzar", "otzar_areas.geojson")
+# The sheet and its tab ("gid" in the sheet's address) that lists every round.
+OTZAR_SHEET_ID = "1nWZHdpBtmSRrCeCo1v5pWaXKvKhyDyP9bCpuOtDkOeE"
+OTZAR_SHEET_GID = 1234057256  # "טבלת ניהול אוצר- חדשה"
+OTZAR_SHEET_URL = "https://docs.google.com/spreadsheets/d/%s/edit#gid=%d" % (OTZAR_SHEET_ID, OTZAR_SHEET_GID)
+# Read-only access through a Google service account: share the sheet with the account's e-mail as Viewer.
+# Its key: the JSON text in the GOOGLE_SERVICE_ACCOUNT_JSON environment variable (GitHub secret),
+# or a google_service_account.json file next to this script. No key = the Otzar areas are left out.
+GOOGLE_KEY_ENV = "GOOGLE_SERVICE_ACCOUNT_JSON"
+GOOGLE_KEY_FILE = os.path.join(BASE_DIR, "google_service_account.json")
+SHEETS_API_URL = "https://sheets.googleapis.com/v4/spreadsheets/"
+SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
+# Columns, found by a word in their header (row 1).
+OTZAR_COLUMNS = {"area": "אזור", "round": "פעימה", "photo": "תאריך צילום", "delivered": "SHP"}
+OTZAR_FROM = "2025-01-01"  # rounds photographed earlier are ignored
+OTZAR_MAX_ROUNDS = 12      # rounds kept per area, newest first
+# A round is shown only once its "SHP + PDF + EXCEL" cell holds a date.
+# A row whose text holds one of these words (anywhere in the row) was photographed only in part.
+OTZAR_PARTIAL_WORDS = ["חלקי", "השלמה", "לא צולם במלואו"]
+OTZAR_PARTIAL_NOTE = "צולם חלקית נא לוודא כיסוי"
+OTZAR_STATUS = "אוצר"           # shown as the area's status, with its own map colour
+OTZAR_NAME_PREFIX = "אוצר - "
+# Area names in the sheet that differ from the area names in otzar_areas.geojson.
+# Names are compared after normalize_area_name(). An empty list = an area with no polygon (skipped).
+# Also handled without an entry: "A + B" (both areas); "(...)" and the words "השלמה", "ערים" (dropped).
+OTZAR_ALIASES = {
+    "דרום": ["דרום מערב", "דרום מזרח"],  # before the south was split (March 2025)
+    "דרום (רק החלק המערבי שצולם באפריל)": ["דרום מערב"],
+    "דרום (רק החלק המערכי שצולם באפריל)": ["דרום מערב"],  # spelled so in the sheet (June 2026)
+    "בש": ["באר שבע"],
+    "מטה יהודה שלישוני": ["מטה יהודה"],
+    "חיפה - כרמל": ["כרמל"],
+    "ואדי": [],  # ואדי ערה: no polygon (old area)
+    "ואדי ערה": [],
+    "חיפה - ואדי ערה": [],
+}
 CACHE_VERSION = "v3"  # change to force every AOI to be parsed again
 
 # Where projects are expected. A boundary outside all of these is flagged in the report,
@@ -575,6 +620,233 @@ def resolve_boundaries(projects, cache):
 
 
 # =============================================================================
+# Otzar ("אוצר") areas and their rounds from the Google Sheet
+# =============================================================================
+SHEETS_EPOCH = datetime.date(1899, 12, 30)  # Google Sheets date serial 0
+
+
+def google_token():
+    """Access token for the service account, or None when no key is set up."""
+    info = os.environ.get(GOOGLE_KEY_ENV, "").strip()
+    if not info and os.path.exists(GOOGLE_KEY_FILE):
+        with open(GOOGLE_KEY_FILE, encoding="utf-8") as f:
+            info = f.read().strip()
+    if not info:
+        return None
+    from google.oauth2 import service_account  # pip install google-auth
+    import google.auth.transport.requests
+    creds = service_account.Credentials.from_service_account_info(json.loads(info), scopes=[SHEETS_SCOPE])
+    creds.refresh(google.auth.transport.requests.Request())
+    return creds.token
+
+
+def sheets_get(path, token, params=None, retries=4):
+    url = SHEETS_API_URL + OTZAR_SHEET_ID + path
+    for attempt in range(retries):
+        resp = requests.get(url, params=params or {}, headers={"Authorization": "Bearer " + token}, timeout=60)
+        if resp.status_code in (429, 500, 502, 503, 504):
+            time.sleep(10 * (attempt + 1))
+            continue
+        if resp.status_code in (403, 404):
+            raise RuntimeError("Otzar sheet: no access (%d). Share the sheet with the service account's e-mail "
+                               "as Viewer." % resp.status_code)
+        resp.raise_for_status()
+        return resp.json()
+    raise RuntimeError("Google Sheets did not answer after %d attempts" % retries)
+
+
+def fetch_otzar_rows():
+    """All rows of the Otzar tab as lists of cell values (dates as serial numbers), or None
+    when no service account key is set up."""
+    token = google_token()
+    if not token:
+        return None
+    meta = sheets_get("", token, {"fields": "sheets.properties(sheetId,title)"})
+    title = next((s["properties"]["title"] for s in meta.get("sheets", [])
+                  if s["properties"]["sheetId"] == OTZAR_SHEET_GID), None)
+    if title is None:
+        raise RuntimeError("Otzar sheet: no tab with gid %d" % OTZAR_SHEET_GID)
+    rng = urllib.parse.quote("'%s'!A:Z" % title.replace("'", "''"), safe="")
+    body = sheets_get("/values/" + rng, token, {"valueRenderOption": "UNFORMATTED_VALUE",
+                                                 "dateTimeRenderOption": "SERIAL_NUMBER"})
+    return body.get("values", [])
+
+
+def sheet_date(value):
+    """A sheet cell as an ISO date: a date serial number, or text written day/month/year."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if 20000 < value < 80000:  # 1954 .. 2119
+            return (SHEETS_EPOCH + datetime.timedelta(days=int(value))).isoformat()
+        return None
+    m = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})", str(value or "").strip())
+    if not m:
+        return None
+    day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    try:
+        return datetime.date(year + 2000 if year < 100 else year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+def normalize_area_name(name):
+    name = re.sub(r"[\"'׳״“”]", "", str(name or ""))
+    name = re.sub(r"\bוואדי\b", "ואדי", name)
+    return re.sub(r"\s+", " ", name).strip()
+
+
+def otzar_area_names(sheet_name, known):
+    """Area names (from otzar_areas.geojson) for a name in the sheet. [] = an area with no
+    polygon, None = a name this script does not know."""
+    name = normalize_area_name(sheet_name)
+    if name in OTZAR_ALIASES:
+        return list(OTZAR_ALIASES[name])
+    if name in known:
+        return [name]
+    if "+" in name:
+        out = []
+        for piece in name.split("+"):
+            names = otzar_area_names(piece, known)
+            if names is None:
+                return None
+            out += [n for n in names if n not in out]
+        return out
+    base = normalize_area_name(re.sub(r"\(.*?\)|\bהשלמה\b|\bערים\b", " ", name))
+    if base and base != name:
+        return otzar_area_names(base, known)
+    return None
+
+
+def round_label(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(int(value))
+    m = re.match(r"\s*(\d+)", str(value or ""))
+    return m.group(1) if m else ""
+
+
+def find_columns(header):
+    cols = {}
+    for key, word in OTZAR_COLUMNS.items():
+        idx = next((i for i, h in enumerate(header) if word in str(h)), None)
+        if idx is None:
+            raise RuntimeError("Otzar sheet: no column with '%s' in its header" % word)
+        cols[key] = idx
+    return cols
+
+
+def parse_otzar_rows(rows, known):
+    """Returns ({area name: [rounds, newest first]}, report rows)."""
+    if not rows:
+        return {}, []
+    cols = find_columns(rows[0])
+    rounds, report = {}, []
+    for n, row in enumerate(rows[1:], start=2):
+        cell = lambda key: row[cols[key]] if cols[key] < len(row) else ""
+        sheet_name = str(cell("area")).strip()
+        if not sheet_name:
+            continue
+        photo = sheet_date(cell("photo"))
+        if photo and photo < OTZAR_FROM:
+            continue
+        delivered_cell = cell("delivered")
+        delivered = sheet_date(delivered_cell)
+        names = otzar_area_names(sheet_name, known)
+        if not photo:
+            result = "waiting: no photo date"
+        elif not (delivered or re.search(r"\d", str(delivered_cell))):
+            result = "waiting: SHP + PDF + EXCEL is empty"
+        elif names is None:
+            result = "unknown area name: add it to OTZAR_ALIASES"
+        elif not names:
+            result = "no polygon for this area"
+        else:
+            text = " ".join(str(v) for v in row)
+            partial = any(w in text for w in OTZAR_PARTIAL_WORDS)
+            for name in names:
+                rounds.setdefault(name, []).append({"date": photo, "round": round_label(cell("round")),
+                                                     "delivered": delivered, "partial": partial, "row": n})
+            result = "shown: " + ", ".join(names) + (" (partial)" if partial else "")
+        report.append([n, sheet_name, photo or "", str(delivered_cell), result])
+
+    for name, items in rounds.items():
+        by_date = {}
+        for r in sorted(items, key=lambda r: r["row"]):
+            if r["date"] in by_date:  # two rows for one area and date: one round, partial only if both are
+                by_date[r["date"]]["partial"] = by_date[r["date"]]["partial"] and r["partial"]
+            else:
+                by_date[r["date"]] = r
+        newest = sorted(by_date.values(), key=lambda r: r["date"], reverse=True)
+        rounds[name] = newest[:OTZAR_MAX_ROUNDS]
+        for r in newest[OTZAR_MAX_ROUNDS:]:
+            report.append([r["row"], name, r["date"], "", "older than the last %d rounds" % OTZAR_MAX_ROUNDS])
+    return rounds, report
+
+
+def load_otzar_areas():
+    with open(OTZAR_AREAS_FILE, encoding="utf-8") as f:
+        return json.load(f)["features"]
+
+
+def otzar_features(rows):
+    """Map features for the Otzar areas, with their rounds. Returns (features, report rows)."""
+    areas = load_otzar_areas()
+    rounds, report = parse_otzar_rows(rows, {a["properties"]["name"] for a in areas})
+    features = []
+    for a in areas:
+        p = a["properties"]
+        items = rounds.get(p["name"], [])
+        features.append({
+            "type": "Feature",
+            "geometry": a["geometry"],
+            "properties": {
+                "id": "otzar-" + p["key"],
+                "kind": "otzar",
+                "name": OTZAR_NAME_PREFIX + p["name"],
+                "area_name": p["name"],
+                "code": p["code"],
+                "status": OTZAR_STATUS,
+                "products": [],
+                "extra": [],
+                "resolution": [],
+                "flights": sorted(r["date"] for r in items),
+                "rounds": [{"date": r["date"], "round": r["round"], "delivered": r["delivered"],
+                            "note": OTZAR_PARTIAL_NOTE if r["partial"] else None} for r in items],
+                "order": None,
+                "submitted": None,
+                "area_km2": p["area_km2"],
+                "board": "אוצר",
+                "url": OTZAR_SHEET_URL,
+            },
+        })
+    return features, report
+
+
+def write_otzar_report(report):
+    os.makedirs(os.path.dirname(OTZAR_REPORT_FILE), exist_ok=True)
+    with open(OTZAR_REPORT_FILE, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["sheet row", "area in sheet", "photo date", "SHP + PDF + EXCEL", "result"])
+        w.writerows(sorted(report, key=lambda r: r[0]))
+
+
+def read_otzar():
+    """(features, report) for the Otzar areas, or (None, None) when the sheet key is not set up."""
+    rows = fetch_otzar_rows()
+    if rows is None:
+        print("Otzar: no Google service account key (%s or %s): the Otzar areas are left out."
+              % (GOOGLE_KEY_ENV, os.path.basename(GOOGLE_KEY_FILE)))
+        return None, None
+    features, report = otzar_features(rows)
+    shown = sum(len(f["properties"]["rounds"]) for f in features)
+    print("Otzar: %d areas, %d rounds shown (from %s, last %d per area)" % (len(features), shown, OTZAR_FROM, OTZAR_MAX_ROUNDS))
+    for result in sorted({r[4] for r in report if not r[4].startswith("shown")}):
+        names = sorted({str(r[1]) for r in report if r[4] == result})
+        print("  %-45s %s" % (result, ", ".join(names)))
+    return features, report
+
+
+# =============================================================================
 # Output
 # =============================================================================
 def build_feature(p, entry):
@@ -618,6 +890,11 @@ def summarize(decisions):
 
 
 def main():
+    # The sheet is read first: if it is set up but cannot be read, the sync stops here and the
+    # map that is online stays as it was, instead of losing the Otzar areas until the next run.
+    print("Reading the Otzar sheet ...")
+    otzar, otzar_report = read_otzar()
+
     print("Reading monday boards ...")
     items = fetch_items()
     print("%d items in total" % len(items))
@@ -652,13 +929,15 @@ def main():
     collection = {
         "type": "FeatureCollection",
         "meta": {"generated_at": now, "boards": [b["id"] for b in BOARDS]},
-        "features": features,
+        "features": features + (otzar or []),
     }
     save_json(OUTPUT_GEOJSON, collection)
     save_json(CACHE_FILE, cache)
     write_report(items, decisions)
+    if otzar_report is not None:
+        write_otzar_report(otzar_report)
     summarize(decisions)
-    print("Wrote %d projects to %s" % (len(features), OUTPUT_GEOJSON))
+    print("Wrote %d projects and %d Otzar areas to %s" % (len(features), len(otzar or []), OUTPUT_GEOJSON))
 
 
 if __name__ == "__main__":

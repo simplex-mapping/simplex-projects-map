@@ -13,10 +13,12 @@
 <style>
   /* All colours, fonts and radii come from the Simplex brand tokens (simplex-brand/simplex-tokens.css).
      Only the map's data colours below are cartographic: the brand lets map data follow mapping needs,
-     and these two keep the cool tone for the statuses the brand palette cannot tell apart on a map. */
+     and these keep the cool tone for the layers the brand palette cannot tell apart on a map
+     (two project statuses and the "אוצר" areas). */
   :root {
     --map-processing: #4A7FC1;
     --map-interpretation: #7B6CC2;
+    --map-otzar: #0B8A99;
     --panel-w: 392px;
     --header-h: 56px;
     --elev: 0 4px 18px color-mix(in srgb, var(--sx-bunker) 16%, transparent);
@@ -206,6 +208,25 @@
   .detail .overlap { margin: -4px 0 14px; padding: 8px 12px; border-radius: var(--sx-radius-md); background: var(--sx-surface); font-size: 14px; }
   .detail .overlap b { font-family: var(--num); font-weight: 600; }
   .detail a.open { text-decoration: none; }
+  /* Otzar area card: the latest rounds */
+  .detail h3 { margin: 0 0 6px; font: 600 14.5px var(--sx-font-he); color: var(--sx-text-strong); }
+  .detail h3 small { margin-inline-start: 6px; font-weight: 400; font-size: 12.5px; color: var(--sx-text-muted); }
+  .rounds { list-style: none; margin: 0 0 14px; padding: 0; border-top: 1px solid var(--sx-border); }
+  .rounds li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 7px 0; border-bottom: 1px solid var(--sx-border); }
+  .rounds .d { font: 600 14px var(--num); color: var(--sx-text-strong); }
+  .rounds .r { color: var(--sx-text-muted); font-size: 13px; }
+  .rounds .sent { margin-inline-start: auto; color: var(--sx-text-muted); font-size: 12.5px; }
+  .rounds .sent .num { font-size: 12px; }
+  .partial {
+    display: inline-flex; align-items: center; gap: 6px; flex-basis: auto; padding: 1px 10px 1px 7px;
+    border-radius: var(--sx-radius-pill); background: var(--sx-bunker); color: var(--sx-simplex-green); font-size: 12.5px; font-weight: 600;
+  }
+  .partial::before {
+    content: "!"; width: 14px; height: 14px; border-radius: 50%; flex: none;
+    background: var(--sx-simplex-green); color: var(--sx-bunker); font: 700 10.5px/14px var(--num); text-align: center;
+  }
+  .rounds li .partial { flex-basis: 100%; max-width: max-content; }
+  .detail p.none { margin: 0 0 14px; color: var(--sx-text-muted); font-size: 14px; }
 
   .pick { direction: rtl; min-width: 230px; font-family: var(--sx-font-he); }
   .pick p { margin: 0 0 6px; color: var(--sx-text-muted); font-size: 13px; }
@@ -341,7 +362,11 @@
   var css = getComputedStyle(document.documentElement);
   function token(name) { return css.getPropertyValue(name).trim(); }
   var C = { bunker: token("--sx-bunker"), mischka: token("--sx-mischka"), deYork: token("--sx-de-york"), mint: token("--sx-simplex-green"),
-            seasalt: token("--sx-seasalt"), white: token("--sx-white"), processing: token("--map-processing"), interpretation: token("--map-interpretation") };
+            seasalt: token("--sx-seasalt"), white: token("--sx-white"), processing: token("--map-processing"), interpretation: token("--map-interpretation"),
+            otzar: token("--map-otzar") };
+  // "אוצר" areas: fixed areas photographed in rounds (sync.py, OTZAR). Their status is OTZAR_STATUS.
+  var OTZAR_STATUS = "אוצר";
+  var OTZAR_DASH = "8 5";
   var STATUS_STYLE = {
     "Ready to Delivery": { fill: C.deYork, line: C.deYork },
     "Delivered":         { fill: C.mischka, line: C.mischka },
@@ -353,6 +378,7 @@
     "Rejected":          { fill: C.bunker, line: C.bunker },
     "Flight Pipeline":   { fill: C.bunker, line: C.bunker }
   };
+  STATUS_STYLE[OTZAR_STATUS] = { fill: C.otzar, line: C.otzar, dash: OTZAR_DASH };
   var FALLBACK_STYLE = { fill: C.seasalt, line: C.mischka };
   // Israeli TM Grid (EPSG:2039), with the datum shift to WGS84
   // Old Israeli grid (Palestine 1923, Cassini, EPSG:28191), with its datum shift. EPSG:28193 is the same
@@ -398,7 +424,15 @@
   function statusOf(p) { return p.status || NO_STATUS; }
   function styleFor(status) { return STATUS_STYLE[status] || FALLBACK_STYLE; }
   function dot(status) { var d = el("span", { class: "dot" }); d.style.background = styleFor(status).fill; return d; }
-  function yearOf(p) { return p.order ? p.order.slice(0, 4) : NO_DATE; }
+  function isOtzar(p) { return p.kind === "otzar"; }
+  // The date a row is listed and sorted by: order date, or the latest round of an Otzar area.
+  function mainDate(p) { return isOtzar(p) ? (p.flights.length ? p.flights[p.flights.length - 1] : null) : p.order; }
+  function yearOf(p) { var d = mainDate(p); return d ? d.slice(0, 4) : NO_DATE; }
+  // Otzar areas count in every year that has a round
+  function yearsOf(p) {
+    if (!isOtzar(p) || !p.flights.length) return [yearOf(p)];
+    return p.flights.map(function (d) { return d.slice(0, 4); }).filter(function (y, i, a) { return a.indexOf(y) === i; });
+  }
   function allProducts(p) { return p.products.concat(p.extra); }
   function langOf(text) { return /[\u0590-\u05FF]/.test(text) ? null : "en"; }
   function chips(values, max, extraCls) {
@@ -409,7 +443,7 @@
   }
 
   var FACETS = [
-    { key: "year", label: "שנת הזמנה", get: function (p) { return [yearOf(p)]; } },
+    { key: "year", label: "שנת הזמנה", get: yearsOf },
     { key: "status", label: "סטטוס", get: function (p) { return [statusOf(p)]; }, dot: true },
     { key: "product", label: "מוצרים", get: allProducts, search: true }
   ];
@@ -490,6 +524,11 @@
 
   function styleOf(f) {
     var s = styleFor(f.properties.status), on = f.properties.id === selectedId;
+    if (isOtzar(f.properties)) {   // large areas under the projects: dashed outline, light fill
+      return on
+        ? { color: currentBase === "imagery" ? C.white : C.bunker, weight: 3, dashArray: s.dash, fillColor: s.fill, fillOpacity: 0.22 }
+        : { color: s.line, weight: 2, dashArray: s.dash, fillColor: s.fill, fillOpacity: currentBase === "imagery" ? 0.12 : 0.07 };
+    }
     return on
       ? { color: currentBase === "imagery" ? C.white : C.bunker, weight: 3, fillColor: s.fill, fillOpacity: 0.45 }
       : { color: s.line, weight: 1.5, fillColor: s.fill, fillOpacity: currentBase === "imagery" ? 0.3 : 0.2 };
@@ -529,6 +568,10 @@
     if (draw) return addDrawPoint(e);
     var hits = hitsAt(e.latlng);
     if (hits.length === 0) return select(null);
+    // A click on a project opens the project, even inside an Otzar area; the area itself opens
+    // from a click outside the projects (or from the list).
+    var projects = hits.filter(function (f) { return !isOtzar(f.properties); });
+    if (projects.length === 1) return select(projects[0].properties.id);
     if (hits.length === 1) return select(hits[0].properties.id);
     var box = el("div", { class: "pick" }, [el("p", { text: hits.length + " פרויקטים בנקודה הזו" })]);
     hits.forEach(function (f) {
@@ -693,6 +736,7 @@
       var st = styleFor(s), sw = el("span", { class: "swatch" });
       sw.style.background = "color-mix(in srgb, " + st.fill + " 35%, transparent)";
       sw.style.borderColor = st.line;
+      if (st.dash) sw.style.borderStyle = "dashed";
       var n = counts.get(s) || 0;
       host.appendChild(el("button", {
         "aria-pressed": String(filters.status.has(s)), class: n ? "" : "dim", title: "הצגת " + s + " בלבד",
@@ -704,7 +748,7 @@
 
   // ---------- list + map render ----------
   var SORTS = {
-    order: { label: "תאריך הזמנה, מהחדש לישן", fn: function (a, b) { return (b.properties.order || "").localeCompare(a.properties.order || ""); } },
+    order: { label: "תאריך הזמנה, מהחדש לישן", fn: function (a, b) { return (mainDate(b.properties) || "").localeCompare(mainDate(a.properties) || ""); } },
     flight: { label: "תאריך צילום, מהחדש לישן", fn: function (a, b) { return lastFlight(b).localeCompare(lastFlight(a)); } },
     name: { label: "שם הפרויקט", fn: function (a, b) { return a.properties.name.localeCompare(b.properties.name, "he"); } },
     size: { label: "שטח, מהגדול לקטן", fn: function (a, b) { return b.m2 - a.m2; } },
@@ -761,7 +805,7 @@
         el("span", { class: "top-line" }, [el("span", { class: "name", text: p.name, lang: langOf(p.name) }),
           r ? el("span", { class: "pct", text: fmtPct(r.ofShape), title: fmtPct(r.ofShape) + " מהשטח שסימנת, " + fmtPct(r.ofProject) + " משטח הפרויקט" }) : null]),
         el("span", { class: "meta" }, [dot(p.status), el("span", { text: statusOf(p), dir: "ltr", lang: langOf(statusOf(p)) }),
-          p.order ? el("time", { datetime: p.order, text: fmtDate(p.order) }) : null]),
+          mainDate(p) ? el("time", { datetime: mainDate(p), text: fmtDate(mainDate(p)), title: isOtzar(p) ? "פעימה אחרונה" : "נכנס כהזמנה" }) : null]),
         allProducts(p).length ? chips(allProducts(p), MAX_CHIPS) : null
       ]);
       if (r) {
@@ -802,7 +846,7 @@
       el("h2", { text: p.name, lang: langOf(p.name) }),
       el("span", { class: "status-pill" }, [dot(p.status), el("span", { text: statusOf(p), lang: langOf(statusOf(p)) })])
     ]));
-    var body = el("div", { class: "body" }, [
+    var body = isOtzar(p) ? otzarBody(p, f) : el("div", { class: "body" }, [
       el("dl", {}, [
         el("dt", { text: "מוצרים" }), el("dd", {}, [p.products.length ? chips(p.products) : el("span", { text: "לא הוזנו" })]),
         p.extra.length ? el("dt", { text: "מוצרים נוספים" }) : null, p.extra.length ? el("dd", {}, [chips(p.extra, 0, "extra")]) : null,
@@ -822,9 +866,42 @@
       ov.appendChild(document.createTextNode(" משטח הפרויקט"));
       body.appendChild(ov);
     }
-    body.appendChild(el("a", { class: "btn primary open", href: p.url, target: "_blank", rel: "noopener", text: "פתיחה במאנדיי" }));
+    body.appendChild(el("a", { class: "btn primary open", href: p.url, target: "_blank", rel: "noopener",
+      text: isOtzar(p) ? "פתיחה בטבלת האוצר" : "פתיחה במאנדיי" }));
     card.appendChild(body);
     card.hidden = false;
+  }
+
+  // Otzar area card: area facts and its latest rounds (newest first), each with its note when
+  // it was photographed only in part.
+  function otzarBody(p, f) {
+    var rounds = p.rounds || [];
+    var body = el("div", { class: "body" }, [
+      el("dl", {}, [
+        el("dt", { text: "קוד תיחום" }), el("dd", { class: "num", text: p.code }),
+        el("dt", { text: "שטח" }), el("dd", { class: "num", text: fmtKm2(f.m2) }),
+        el("dt", { text: "צולם לאחרונה" }), rounds.length ? el("dd", { class: "num", text: fmtDate(rounds[0].date) }) : el("dd", { class: "none", text: "—" })
+      ])
+    ]);
+    if (!rounds.length) {
+      body.appendChild(el("p", { class: "none", text: "אין עדיין פעימות שהוגשו (SHP + PDF + EXCEL) מאז 2025." }));
+      return body;
+    }
+    body.appendChild(el("h3", {}, [document.createTextNode("פעימות אחרונות"),
+      el("small", { text: rounds.length === 1 ? "פעימה אחת שהוגשה" : rounds.length + " הפעימות האחרונות שהוגשו" })]));
+    var list = el("ol", { class: "rounds" });
+    rounds.forEach(function (rd) {
+      var sent = el("span", { class: "sent" });
+      if (rd.delivered) { sent.appendChild(document.createTextNode("הוגש ")); sent.appendChild(el("span", { class: "num", text: fmtDate(rd.delivered) })); }
+      list.appendChild(el("li", {}, [
+        el("span", { class: "d", text: fmtDate(rd.date) }),
+        rd.round ? el("span", { class: "r", text: "פעימה " + rd.round }) : null,
+        rd.delivered ? sent : null,
+        rd.note ? el("span", { class: "partial", text: rd.note }) : null
+      ]));
+    });
+    body.appendChild(list);
+    return body;
   }
 
   // Flight dates from the flights linked on monday. Many dates: show the range and the count.

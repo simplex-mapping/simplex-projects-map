@@ -1,7 +1,7 @@
 # Simplex projects map
 
 A web map of the projects on the monday **Projects Main Board** and its **Archive** board
-(list in `BOARDS` at the top of `sync.py`). Each project is drawn
+(list in `BOARDS` at the top of `sync.py`), plus the fixed "אוצר" areas with their latest flight rounds. Each project is drawn
 from its AOI boundary and shows its Project General Status, products, the date it
 entered as an order and the date it was submitted.
 
@@ -47,6 +47,40 @@ A project is shown when all of these hold (all configurable at the top of `sync.
 Dates: "entered as order" is `תאריך כניסת ההזמנה`, falling back to `Order Date`.
 "Submitted" is `תאריך הגשת ההזמנה`, falling back to `DP Delivery Date`.
 
+## "אוצר" (Otzar) areas
+
+The map also shows the fixed Otzar areas, in their own colour (status "אוצר", dashed outline),
+with the latest flight rounds of each area. Clicking an area opens its last 12 rounds (newest first).
+
+- **Areas:** `otzar/otzar_areas.geojson`, built from the zilum layer (`Zilum_Code`) by
+  `python tools/build_otzar_areas.py "path/to/zilum_areas_with_code_new_v7.shp"`. Run it again when
+  the layer changes. Code 1 is split into "מרכז" and "מרכז מורחב"; other codes keep only their main part;
+  10K / 10K2 are left out (old areas). "ואדי ערה" has no polygon, so its rounds are not shown.
+- **Rounds:** read from the Otzar Google Sheet, tab "טבלת ניהול אוצר- חדשה" (`OTZAR_SHEET_ID` /
+  `OTZAR_SHEET_GID` in `sync.py`). A row becomes a round when:
+  1. it was photographed on or after 2025-01-01 (`OTZAR_FROM`), and
+  2. its **SHP + PDF + EXCEL** cell holds a date (an empty cell, "-" or "/" = not delivered yet).
+
+  A row whose text holds "חלקי", "השלמה" or "לא צולם במלואו" (in any column) is shown with the note
+  "צולם חלקית נא לוודא כיסוי". To mark a round as partial, write "חלקי" in its notes.
+- **Area names:** the sheet's area column is matched to the area names after removing quotes,
+  "(...)", "השלמה" and "ערים"; "A + B" counts for both areas. Other names go in `OTZAR_ALIASES`.
+  `reports/otzar_report.csv` lists every row since 2025 and what happened to it; a name the script
+  does not know is also printed in the sync log.
+- **Access (read-only):** a Google service account with the `spreadsheets.readonly` scope, shared on the
+  sheet as **Viewer**. Without its key the sync runs as before and leaves the Otzar areas out. When the
+  key is set but the sheet cannot be read, the sync stops, so the map online keeps its last data.
+
+Set up the service account once:
+
+1. Google Cloud console > a project > APIs & Services > enable **Google Sheets API**.
+2. IAM & Admin > Service accounts > Create (no roles needed) > Keys > Add key > JSON. Keep the file private.
+3. Share the Otzar sheet with the account's e-mail (`...@....iam.gserviceaccount.com`) as **Viewer**.
+4. GitHub: Settings > Secrets and variables > Actions > New repository secret
+   `GOOGLE_SERVICE_ACCOUNT_JSON` = the whole content of the JSON file.
+5. On your computer: save the same file as `google_service_account.json` next to `sync.py`
+   (it is in `.gitignore`), or set the `GOOGLE_SERVICE_ACCOUNT_JSON` environment variable.
+
 ## Run it on your computer
 
 ```
@@ -54,7 +88,8 @@ pip install -r requirements.txt
 ```
 
 Put a monday API token in `monday_token.txt` next to `sync.py` (or in the
-`MONDAY_TOKEN` environment variable), then:
+`MONDAY_TOKEN` environment variable), and the Otzar service account key in
+`google_service_account.json` (optional, see above), then:
 
 ```
 python sync.py
@@ -68,6 +103,7 @@ every AOI (a few minutes); later runs only download new ones.
 After a full run:
 
 - `reports/sync_report.csv` lists every board item and why it is shown or dropped.
+- `reports/otzar_report.csv` lists every Otzar sheet row since 2025 and whether it is shown.
 - `python -m http.server 8000 --directory site` serves the map at http://localhost:8000
 
 Tests: `python tests/test_sync.py`
@@ -77,6 +113,7 @@ Tests: `python tests/test_sync.py`
 1. Create a GitHub repository and push this folder to it.
 2. Settings > Secrets and variables > Actions > New repository secret:
    name `MONDAY_TOKEN`, value = a monday API token that can read the board.
+   For the Otzar areas add `GOOGLE_SERVICE_ACCOUNT_JSON` too (see above).
 3. Settings > Pages > Source: **GitHub Actions**.
 4. Actions > "Sync projects map" > Run workflow. The map URL appears on the run page.
 

@@ -3,3 +3,4 @@ numpy
 pyshp
 pyproj
 shapely>=2.0
+google-auth
