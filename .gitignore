@@ -1,6 +1,7 @@
 monday_token.txt
 google_service_account.json
 site/data/projects.geojson
+cache/
 reports/
 __pycache__/
 *.tmp

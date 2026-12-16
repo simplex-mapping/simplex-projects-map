@@ -1193,7 +1193,13 @@
         if (first || (doc.meta && doc.meta.generated_at) !== generatedAt) setData(doc);
       })
       .catch(function () {
-        if (!first) return;  // keep what is shown; the next refresh tries again
+        if (!first) {
+          // The 7-day sign-in ended (the server now redirects to Google): reload to sign in again.
+          fetch(DATA_URL, { redirect: "manual" }).then(function (r) {
+            if (r.type === "opaqueredirect") location.reload();
+          }, function () {});
+          return;  // otherwise keep what is shown; the next refresh tries again
+        }
         $("summary").textContent = "";
         $("notice").textContent = "לא ניתן לטעון את נתוני הפרויקטים. רעננו את הדף כדי לנסות שוב.";
         $("notice").hidden = false;

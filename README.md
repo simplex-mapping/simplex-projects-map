@@ -28,7 +28,7 @@ checkout folder first.
   Area check: draw a shape on the map or load a file (zipped shapefile, SHP with its PRJ,
   KML, KMZ, GeoJSON; drag and drop works) to list the projects that overlap it, with the
   share of the shape each one covers. The file is read in the browser and is not uploaded anywhere.
-- `.github/workflows/sync.yml` runs the sync every hour and publishes `site/`.
+- `.github/workflows/sync.yml` runs the sync every hour during work days and publishes `site/` (see "Online").
 
 ## Which projects appear
 
@@ -108,19 +108,26 @@ After a full run:
 
 Tests: `python tests/test_sync.py`
 
-## Put it online (GitHub Pages)
+## Online
 
-1. Create a GitHub repository and push this folder to it.
-2. Settings > Secrets and variables > Actions > New repository secret:
-   name `MONDAY_TOKEN`, value = a monday API token that can read the board.
-   For the Otzar areas add `GOOGLE_SERVICE_ACCOUNT_JSON` too (see above).
-3. Settings > Pages > Source: **GitHub Actions**.
-4. Actions > "Sync projects map" > Run workflow. The map URL appears on the run page.
+**Address:** https://projects-map.simplex3d.com (sign in with your `@simplex3d.com` Google account).
 
-From then on it updates every hour. To change the frequency edit the `cron` line.
+`site/` is served from the company AWS (S3 + CloudFront, Reals account) behind Google sign-in that lets in
+only `@simplex3d.com` accounts. The server checks every file, `data/projects.geojson` included. A sign-in
+lasts 7 days; when it ends while the map is open, the page reloads to sign in again (no click when you are
+still signed in to Google). The infrastructure is the `Internal-Sites` Terraform root in
+`simplex-mapping/NextDimInfra`.
 
-**Who can see it:** a GitHub Pages site is public to anyone who has the URL, even
-when the repository is private (the page asks search engines not to index it, which
-is not access control). If the map must be limited to company accounts, host `site/`
-behind a login instead (for example Cloudflare Pages with Cloudflare Access) and
-keep the same sync step.
+`.github/workflows/sync.yml`:
+
+- **Pull requests:** runs the tests.
+- **Every hour Sunday-Thursday, about 07:00-20:00 Israel time**, on every push to `main`, on
+  `repository_dispatch` (`monday-update`, e.g. from a Make scenario) and on "Run workflow":
+  restores the AOI cache from S3, runs the full sync, saves the cache back, uploads `site/`,
+  refreshes CloudFront and checks that the address still asks for sign-in. To change the times edit the `cron` line.
+- Signs in to AWS without stored keys (GitHub OIDC). Secrets: `MONDAY_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_JSON`,
+  `AWS_ROLE_ARN`, `S3_BUCKET`, `CF_DISTRIBUTION_ID` (the last three: Terraform output `github_secrets`).
+  Repository variables (Terraform output `github_variables`): `AWS_REGION`, `SITE_URL`.
+
+The AOI cache lives in the bucket (`cache/aoi_cache.json`, never served), not in git. If it is ever lost,
+the next run downloads every AOI again (a few minutes).
