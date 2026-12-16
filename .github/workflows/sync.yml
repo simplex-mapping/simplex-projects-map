@@ -46,7 +46,7 @@ jobs:
       - name: Restore AOI cache
         if: env.DEPLOY == 'true'
         env:
-          BUCKET: ${{ vars.S3_BUCKET }}
+          BUCKET: ${{ secrets.S3_BUCKET }}
         run: aws s3 cp "s3://$BUCKET/cache/aoi_cache.json" cache/aoi_cache.json || echo "No AOI cache yet; this run downloads every AOI"
 
       - name: Sync from monday and the Otzar sheet
@@ -60,7 +60,7 @@ jobs:
       - name: Save AOI cache, upload site/ and refresh CloudFront
         if: env.DEPLOY == 'true'
         env:
-          BUCKET: ${{ vars.S3_BUCKET }}
+          BUCKET: ${{ secrets.S3_BUCKET }}
           DISTRIBUTION: ${{ secrets.CF_DISTRIBUTION_ID }}
         run: |
           # cache/ sits outside site/, which is all CloudFront can read.
