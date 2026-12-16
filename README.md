@@ -125,9 +125,9 @@ still signed in to Google). The infrastructure is the `Internal-Sites` Terraform
   `repository_dispatch` (`monday-update`, e.g. from a Make scenario) and on "Run workflow":
   restores the AOI cache from S3, runs the full sync, saves the cache back, uploads `site/`,
   refreshes CloudFront and checks that the address still asks for sign-in. To change the times edit the `cron` line.
-- Signs in to AWS without stored keys (GitHub OIDC). Secrets: `MONDAY_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_JSON`.
-  Repository variables (Terraform output `github_variables`): `AWS_REGION`, `AWS_ROLE_ARN`, `S3_BUCKET`,
-  `CF_DISTRIBUTION_ID`, `SITE_URL`.
+- Signs in to AWS without stored keys (GitHub OIDC). Secrets: `MONDAY_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_JSON`,
+  `AWS_ROLE_ARN`, `CF_DISTRIBUTION_ID` (the last two: Terraform output `github_secrets`).
+  Repository variables (Terraform output `github_variables`): `AWS_REGION`, `S3_BUCKET`, `SITE_URL`.
 
 The AOI cache lives in the bucket (`cache/aoi_cache.json`, never served), not in git. If it is ever lost,
 the next run downloads every AOI again (a few minutes).

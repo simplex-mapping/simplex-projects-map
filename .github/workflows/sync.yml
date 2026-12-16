@@ -40,7 +40,7 @@ jobs:
       - if: env.DEPLOY == 'true'
         uses: aws-actions/configure-aws-credentials@v6
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Restore AOI cache
@@ -61,7 +61,7 @@ jobs:
         if: env.DEPLOY == 'true'
         env:
           BUCKET: ${{ vars.S3_BUCKET }}
-          DISTRIBUTION: ${{ vars.CF_DISTRIBUTION_ID }}
+          DISTRIBUTION: ${{ secrets.CF_DISTRIBUTION_ID }}
         run: |
           # cache/ sits outside site/, which is all CloudFront can read.
           aws s3 cp cache/aoi_cache.json "s3://$BUCKET/cache/aoi_cache.json"
