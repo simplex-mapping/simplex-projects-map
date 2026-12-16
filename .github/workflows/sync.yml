@@ -1,20 +1,25 @@
 name: Sync projects map
 
 on:
+  pull_request:             # tests only
+  push:
+    branches: [main]
   schedule:
-    - cron: "17 * * * *"   # every hour (UTC), at minute 17
+    - cron: "17 4-17 * * 0-4"   # hourly Sun-Thu, ~07:17-20:17 Israel time (UTC+2 winter, +3 summer)
   workflow_dispatch:        # "Run workflow" button for an immediate update
   repository_dispatch:      # external trigger, e.g. a Make scenario when a monday item changes
     types: [monday-update]
 
 permissions:
-  contents: write   # save the AOI cache back to the repository
-  pages: write
-  id-token: write
+  contents: read
+  id-token: write   # sign in to AWS without stored keys (role trusts this repo's main branch only)
 
 concurrency:
-  group: projects-map-sync
+  group: projects-map-${{ github.ref }}
   cancel-in-progress: false
+
+env:
+  DEPLOY: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
 jobs:
   sync:
@@ -29,36 +34,56 @@ jobs:
 
       - run: pip install -r requirements.txt
 
+      - name: Tests
+        run: python tests/test_sync.py
+
+      - if: env.DEPLOY == 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Restore AOI cache
+        if: env.DEPLOY == 'true'
+        env:
+          BUCKET: ${{ vars.S3_BUCKET }}
+        run: aws s3 cp "s3://$BUCKET/cache/aoi_cache.json" cache/aoi_cache.json || echo "No AOI cache yet; this run downloads every AOI"
+
       - name: Sync from monday and the Otzar sheet
+        if: env.DEPLOY == 'true'
         env:
           MONDAY_TOKEN: ${{ secrets.MONDAY_TOKEN }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           DRY_RUN: "0"
         run: python sync.py
 
-      - name: Save AOI cache
+      - name: Save AOI cache, upload site/ and refresh CloudFront
+        if: env.DEPLOY == 'true'
+        env:
+          BUCKET: ${{ vars.S3_BUCKET }}
+          DISTRIBUTION: ${{ vars.CF_DISTRIBUTION_ID }}
         run: |
-          git config user.name "projects-map-sync"
-          git config user.email "actions@users.noreply.github.com"
-          git add cache/aoi_cache.json
-          if ! git diff --cached --quiet; then
-            git commit -m "Update AOI cache"
-            # someone may have pushed while the sync ran: put the cache commit on top
-            git pull --rebase origin main
-            git push
-          fi
+          # cache/ sits outside site/, which is all CloudFront can read.
+          aws s3 cp cache/aoi_cache.json "s3://$BUCKET/cache/aoi_cache.json"
+          # Libraries, brand files and fonts only change with a commit: browsers may keep them a day.
+          aws s3 sync site "s3://$BUCKET/site" --delete --exclude "*" --include "vendor/*" --include "simplex-brand/*" --include "assets/*" \
+            --cache-control "public, max-age=86400"
+          aws s3 sync site "s3://$BUCKET/site" --delete --exclude "vendor/*" --exclude "simplex-brand/*" --exclude "assets/*" --exclude "data/*" \
+            --cache-control "no-cache"
+          # application/json so CloudFront compresses it (2 MB of GeoJSON, fetched every 5 minutes per open map).
+          aws s3 sync site/data "s3://$BUCKET/site/data" --delete --content-type "application/json" --cache-control "no-cache"
+          paths="/data/*"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then paths="/*"; fi
+          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "$paths" --query Invalidation.Id --output text
 
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          path: site
-
-  # Deploying in its own job, as GitHub recommends for deploy-pages
-  deploy:
-    needs: sync
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Sign-in is still required
+        if: env.DEPLOY == 'true'
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: |
+          answer=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$SITE_URL/data/projects.geojson")
+          echo "$answer"
+          case "$answer" in
+            "302 https://"*".amazoncognito.com/authorize?"*) ;;
+            *) echo "::error::$SITE_URL/data/projects.geojson did not redirect to sign-in"; exit 1 ;;
+          esac
