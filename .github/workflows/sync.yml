@@ -4,11 +4,7 @@ on:
   pull_request:             # tests only
   push:
     branches: [main]
-  schedule:
-    - cron: "17 4-17 * * 0-4"   # hourly Sun-Thu, ~07:17-20:17 Israel time (UTC+2 winter, +3 summer)
-  workflow_dispatch:        # "Run workflow" button for an immediate update
-  repository_dispatch:      # external trigger, e.g. a Make scenario when a monday item changes
-    types: [monday-update]
+  workflow_dispatch:        # "Run workflow" button: fresh data from monday and the Otzar sheet
 
 permissions:
   contents: read
@@ -72,9 +68,7 @@ jobs:
             --cache-control "no-cache"
           # application/json so CloudFront compresses it (2 MB of GeoJSON, fetched every 5 minutes per open map).
           aws s3 sync site/data "s3://$BUCKET/site/data" --delete --content-type "application/json" --cache-control "no-cache"
-          paths="/data/*"
-          if [ "$GITHUB_EVENT_NAME" = "push" ]; then paths="/*"; fi
-          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "$paths" --query Invalidation.Id --output text
+          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "/*" --query Invalidation.Id --output text
 
       - name: Sign-in is still required
         if: env.DEPLOY == 'true'
