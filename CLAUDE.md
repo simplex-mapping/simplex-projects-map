@@ -1,7 +1,7 @@
 # Simplex projects map
 
 Web map of Simplex3D projects from the monday boards "Projects Main Board" and its Archive.
-`sync.py` builds `site/data/projects.geojson` every hour on work days (GitHub Actions); `site/index.html` is the map.
+`sync.py` builds `site/data/projects.geojson` on every push to `main` and on "Run workflow" (GitHub Actions); `site/index.html` is the map.
 `site/` is published to AWS (S3 + CloudFront behind Google sign-in, https://projects-map.simplex3d.com); the AOI cache
 is kept in the bucket (`cache/`), not in git. See README "Online".
 It also adds the fixed "אוצר" (Otzar) areas (`otzar/otzar_areas.geojson`, built by `tools/build_otzar_areas.py`)

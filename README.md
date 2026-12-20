@@ -28,7 +28,7 @@ checkout folder first.
   Area check: draw a shape on the map or load a file (zipped shapefile, SHP with its PRJ,
   KML, KMZ, GeoJSON; drag and drop works) to list the projects that overlap it, with the
   share of the shape each one covers. The file is read in the browser and is not uploaded anywhere.
-- `.github/workflows/sync.yml` runs the sync every hour during work days and publishes `site/` (see "Online").
+- `.github/workflows/sync.yml` runs the sync and publishes `site/` on every push to `main` and on "Run workflow" (see "Online").
 
 ## Which projects appear
 
@@ -121,10 +121,9 @@ still signed in to Google). The infrastructure is the `Internal-Sites` Terraform
 `.github/workflows/sync.yml`:
 
 - **Pull requests:** runs the tests.
-- **Every hour Sunday-Thursday, about 07:00-20:00 Israel time**, on every push to `main`, on
-  `repository_dispatch` (`monday-update`, e.g. from a Make scenario) and on "Run workflow":
-  restores the AOI cache from S3, runs the full sync, saves the cache back, uploads `site/`,
-  refreshes CloudFront and checks that the address still asks for sign-in. To change the times edit the `cron` line.
+- **Every push to `main`, and "Run workflow"** (Actions > Sync projects map): restores the AOI cache
+  from S3, runs the full sync, saves the cache back, uploads `site/`, refreshes CloudFront and checks that
+  the address still asks for sign-in. There is no schedule: to show new monday or Otzar data, run the workflow.
 - Signs in to AWS without stored keys (GitHub OIDC). Secrets: `MONDAY_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_JSON`,
   `AWS_ROLE_ARN`, `S3_BUCKET`, `CF_DISTRIBUTION_ID` (the last three: Terraform output `github_secrets`).
   Repository variables (Terraform output `github_variables`): `AWS_REGION`, `SITE_URL`.
