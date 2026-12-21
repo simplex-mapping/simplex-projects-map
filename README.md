@@ -130,3 +130,19 @@ still signed in to Google). The infrastructure is the `Internal-Sites` Terraform
 
 The AOI cache lives in the bucket (`cache/aoi_cache.json`, never served), not in git. If it is ever lost,
 the next run downloads every AOI again (a few minutes).
+
+## Locality search
+
+"יישוב" in the area check picks a locality and uses its boundary as the area, so projects are found by where
+they are, not by name. The boundaries come from the Interior Ministry local committees layer
+(`Vaadim_Mekomiyim`): the committees of the regional councils (name in `Vaad_Heb`, council in `Muni_Heb`), every
+other authority whole (name in `Muni_Heb`), and each regional council as a whole. "שטח כללי" and "ללא שיפוט"
+areas are not offered by themselves.
+
+The layer is kept private, in the bucket, not in git. When the layer changes:
+
+    python tools/build_localities.py "path/to/Vaadim_Mekomiyim_v3.shp"
+    aws s3 cp site/data/localities.geojson "s3://$BUCKET/localities/localities.geojson" --content-type application/json
+
+then "Run workflow": every deploy copies `localities/localities.geojson` into `site/data/`. The page loads it
+(about 4.6 MB, 1.2 MB compressed) only when "יישוב" is opened.
