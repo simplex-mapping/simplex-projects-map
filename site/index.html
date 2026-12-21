@@ -114,6 +114,15 @@
   .area-on small { color: color-mix(in srgb, var(--sx-seasalt) 80%, transparent); }
   .area-on .btn { background: transparent; border-color: color-mix(in srgb, var(--sx-white) 45%, transparent); color: var(--sx-white); }
   .area-on .btn:hover { border-color: var(--sx-white); }
+  .loc { position: relative; margin-top: 10px; }
+  .loc input { padding-block: 7px; font-size: 14px; }
+  .loc-list { position: absolute; z-index: 1100; inset-inline: 0; top: calc(100% + 4px); max-height: 300px; overflow-y: auto; margin: 0; padding: 4px 0;
+    list-style: none; border: 1px solid var(--sx-border); border-radius: var(--sx-radius-card); background: var(--sx-bg); box-shadow: 0 6px 18px color-mix(in srgb, var(--sx-bunker) 14%, transparent); }
+  .loc-list li { display: flex; align-items: baseline; gap: 8px; padding: 7px 14px; cursor: pointer; }
+  .loc-list li[aria-selected="true"], .loc-list li:hover { background: var(--sx-surface); }
+  .loc-list li b { font-weight: 600; color: var(--sx-text-strong); }
+  .loc-list li span { color: var(--sx-text-muted); font-size: 13px; }
+  .loc-list li.empty { cursor: default; color: var(--sx-text-muted); background: none; }
   .area-msg { margin: 8px 0 0; padding: 6px 10px; border-radius: var(--sx-radius-md); background: var(--sx-bunker); color: var(--sx-white); font-size: 13.5px; }
 
   .list-head {
@@ -292,9 +301,16 @@
           <span>בדיקת שטח</span>
           <button class="btn" id="draw">ציור על המפה</button>
           <button class="btn" id="upload">טעינת קובץ</button>
+          <button class="btn" id="loc-open" aria-expanded="false" aria-controls="loc">יישוב</button>
           <input type="file" id="file" hidden multiple accept=".zip,.kmz,.kml,.geojson,.json,.shp,.shx,.prj,.dbf,.cpg">
         </div>
-        <small>מסמנים אזור ומקבלים את הפרויקטים שחופפים לו, עם אחוז הכיסוי.</small>
+        <small>מסמנים אזור, או בוחרים יישוב לפי התיחום שלו, ומקבלים את הפרויקטים שחופפים לו, עם אחוז הכיסוי.</small>
+        <div class="search loc" id="loc" hidden>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="loc-input" type="search" placeholder="שם יישוב או מועצה" aria-label="חיפוש יישוב" autocomplete="off"
+                 role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="loc-list">
+          <ul class="loc-list" id="loc-list" role="listbox" hidden></ul>
+        </div>
       </div>
       <div class="area-on" id="area-on" hidden>
         <div class="area-row">
@@ -343,6 +359,7 @@
 (function () {
   "use strict";
   var DATA_URL = "data/projects.geojson";
+  var LOCALITIES_URL = "data/localities.geojson";   // built by tools/build_localities.py, kept in the bucket
   var REFRESH_MINUTES = 5;
   var NO_DATE = "ללא תאריך";
   var NO_STATUS = "ללא סטטוס";
@@ -953,14 +970,14 @@
     });
     return results;
   }
-  function setArea(multi) {
+  function setArea(multi, label) {
     var geom;
     try { geom = polygonClipping.union(multi); } catch (e) { geom = []; }
     var m2 = multiArea(geom);
     if (!m2) return areaMessage("לא ניתן לחשב את השטח הזה. נסו לסמן אותו מחדש.");
     clearArea(true);
     var bbox = multiBbox(geom);
-    area = { geom: geom, m2: m2, bbox: bbox, results: computeResults(geom, m2, bbox),
+    area = { geom: geom, m2: m2, bbox: bbox, label: label || null, results: computeResults(geom, m2, bbox),
       layer: L.geoJSON({ type: "MultiPolygon", coordinates: geom }, { interactive: false,
         style: { color: C.bunker, weight: 2.5, dashArray: "7 5", fillColor: C.bunker, fillOpacity: 0.06 } }).addTo(map) };
     areaMessage("");
@@ -994,7 +1011,92 @@
     $("area-title").textContent = shown.length === 0 ? "אין פרויקטים חופפים"
       : shown.length === 1 ? "פרויקט אחד חופף, מכסה " + fmtPct(covered)
       : shown.length + " פרויקטים חופפים, מכסים יחד " + fmtPct(covered);
-    $("area-sub").textContent = "השטח שסימנת: " + fmtKm2(area.m2) + (activeCount() || filters.text ? ". מתוך הפרויקטים המסוננים" : "");
+    $("area-sub").textContent = (area.label ? area.label + ": " : "השטח שסימנת: ") + fmtKm2(area.m2) + (activeCount() || filters.text ? ". מתוך הפרויקטים המסוננים" : "");
+  }
+
+  // localities: committees of regional councils and the other authorities, by their boundaries
+  var localities = null, localitiesLoading = null, locMatches = [], locActive = -1;
+  function normName(s) {
+    return String(s || "").toLowerCase().replace(/["'`\u05F3\u05F4\u2019\u201D]/g, "").replace(/[-\u05BE\u2013(),.]/g, " ")
+      .replace(/יי/g, "י").replace(/וו/g, "ו").replace(/\s+/g, " ").trim();
+  }
+  function loadLocalities() {
+    if (localities) return Promise.resolve(localities);
+    if (!localitiesLoading) {
+      localitiesLoading = fetch(LOCALITIES_URL).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function (doc) {
+          var list = [], councils = new Map();
+          (doc.features || []).forEach(function (f) {
+            var p = f.properties, multi = polygons(f.geometry);
+            if (p.kind === "committee" || p.kind === "general") {
+              if (!councils.has(p.code)) councils.set(p.code, { name: p.council, sub: "מועצה אזורית, כל השטח", en: "", multi: [] });
+              councils.get(p.code).multi = councils.get(p.code).multi.concat(multi);
+            }
+            if (p.kind === "committee") list.push({ name: p.name, sub: p.council, en: p.en, multi: multi });
+            else if (p.kind === "authority") list.push({ name: p.name, sub: p.type, en: p.en, multi: multi });
+          });
+          councils.forEach(function (c) { list.push(c); });
+          list.forEach(function (l) { l.key = normName(l.name); l.keys = [l.key, normName(l.sub), normName(l.en)].join(" | "); });
+          localities = list;
+          return list;
+        });
+      localitiesLoading.catch(function () { localitiesLoading = null; });
+    }
+    return localitiesLoading;
+  }
+  function locRank(l, q) {
+    if (l.key === q) return 0;
+    if (l.key.indexOf(q) === 0) return 1;
+    if ((" " + l.key).indexOf(" " + q) !== -1) return 2;
+    if (l.key.indexOf(q) !== -1) return 3;
+    if (l.keys.indexOf(q) !== -1) return 4;
+    return -1;
+  }
+  function renderLocList() {
+    var ul = $("loc-list"), q = normName($("loc-input").value);
+    ul.textContent = "";
+    if (!q || !localities) { ul.hidden = true; $("loc-input").setAttribute("aria-expanded", "false"); return; }
+    locMatches = localities.map(function (l) { return { l: l, r: locRank(l, q) }; })
+      .filter(function (m) { return m.r >= 0; })
+      .sort(function (a, b) { return a.r - b.r || a.l.name.length - b.l.name.length || a.l.name.localeCompare(b.l.name, "he"); })
+      .slice(0, 30).map(function (m) { return m.l; });
+    locActive = locMatches.length ? 0 : -1;
+    if (!locMatches.length) ul.appendChild(el("li", { class: "empty", text: "לא נמצא יישוב בשם הזה" }));
+    locMatches.forEach(function (l, i) {
+      var li = el("li", { role: "option", id: "loc-opt-" + i, "aria-selected": String(i === locActive) },
+        [el("b", { text: l.name }), l.sub ? el("span", { text: l.sub }) : null]);
+      li.addEventListener("mousedown", function (e) { e.preventDefault(); chooseLocality(l); });
+      ul.appendChild(li);
+    });
+    ul.hidden = false;
+    $("loc-input").setAttribute("aria-expanded", "true");
+    $("loc-input").setAttribute("aria-activedescendant", locActive >= 0 ? "loc-opt-0" : "");
+  }
+  function moveLocActive(step) {
+    if (!locMatches.length) return;
+    locActive = (locActive + step + locMatches.length) % locMatches.length;
+    Array.prototype.forEach.call($("loc-list").children, function (li, i) { li.setAttribute("aria-selected", String(i === locActive)); });
+    var li = $("loc-opt-" + locActive);
+    li.scrollIntoView({ block: "nearest" });
+    $("loc-input").setAttribute("aria-activedescendant", li.id);
+  }
+  function chooseLocality(l) {
+    toggleLocPicker(false);
+    setArea(l.multi, l.name + (l.sub && l.sub.indexOf("מועצה אזורית") === -1 ? " (" + l.sub + ")" : ""));
+  }
+  function toggleLocPicker(open) {
+    $("loc").hidden = !open;
+    $("loc-open").setAttribute("aria-expanded", String(open));
+    $("loc-input").value = "";
+    renderLocList();
+    if (!open) return;
+    areaMessage("");
+    $("loc-input").focus();
+    if (!localities) {
+      $("loc-input").placeholder = "טוען יישובים…";
+      loadLocalities().then(function () { $("loc-input").placeholder = "שם יישוב או מועצה"; renderLocList(); },
+        function () { toggleLocPicker(false); areaMessage("לא ניתן לטעון את רשימת היישובים. נסו שוב מאוחר יותר."); });
+    }
   }
 
   // drawing
@@ -1214,6 +1316,13 @@
   $("draw-cancel").addEventListener("click", endDraw);
   $("upload").addEventListener("click", function () { $("file").click(); });
   $("file").addEventListener("change", function (e) { if (e.target.files.length) loadFiles(e.target.files); e.target.value = ""; });
+  $("loc-open").addEventListener("click", function () { toggleLocPicker($("loc").hidden); });
+  $("loc-input").addEventListener("input", renderLocList);
+  $("loc-input").addEventListener("keydown", function (e) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); moveLocActive(e.key === "ArrowDown" ? 1 : -1); }
+    else if (e.key === "Enter" && locActive >= 0) { e.preventDefault(); chooseLocality(locMatches[locActive]); }
+    else if (e.key === "Escape") { e.stopPropagation(); toggleLocPicker(false); $("loc-open").focus(); }
+  });
   $("area-clear").addEventListener("click", function () { clearArea(); });
   $("fit").addEventListener("click", fitVisible);
   $("toggle-panel").addEventListener("click", function (e) {

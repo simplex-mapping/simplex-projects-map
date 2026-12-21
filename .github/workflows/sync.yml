@@ -45,6 +45,14 @@ jobs:
           BUCKET: ${{ secrets.S3_BUCKET }}
         run: aws s3 cp "s3://$BUCKET/cache/aoi_cache.json" cache/aoi_cache.json || echo "No AOI cache yet; this run downloads every AOI"
 
+      - name: Restore the localities layer
+        if: env.DEPLOY == 'true'
+        env:
+          BUCKET: ${{ secrets.S3_BUCKET }}
+        # Kept in the bucket, not in this public repo (built by tools/build_localities.py). Without it the
+        # "יישוב" search says the list cannot be loaded; everything else works.
+        run: aws s3 cp "s3://$BUCKET/localities/localities.geojson" site/data/localities.geojson || echo "::warning::No localities layer in the bucket"
+
       - name: Sync from monday and the Otzar sheet
         if: env.DEPLOY == 'true'
         env:
